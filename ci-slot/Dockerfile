@@ -46,21 +46,27 @@ FROM golang:1.25.14-bookworm AS go
 #   0.5.12 and accepts only ">= 0.5.12, < 0.6.0", because its bindings use symbols of that minor.
 #   Bump both together. Installed at pact-go's default /usr/local/lib/libpact_ffi.so, so
 #   `pact-go install` is never needed and finds it already there.
+# - sqlc (qits-3131, owner ruling 2026-12-04): a Go service on Postgres writes its queries as SQL
+#   files and generates typed Go on pgx with sqlc; QA runs it to fail on stale generated code. The
+#   release binary is static, so it does not depend on the Go version above.
 FROM golang:1.25.14-bookworm AS gotools
 ARG TARGETARCH
 ARG GOTESTSUM_VERSION=1.13.0
 ARG CYCLONEDX_GOMOD_VERSION=1.12.0
 ARG PACT_FFI_VERSION=0.5.12
+ARG SQLC_VERSION=1.31.1
 RUN set -eu; \
     case "${TARGETARCH}" in \
         amd64) ffi_arch=x86_64; \
                gotestsum_sha=11ccddeaf708ef228889f9fe2f68291a75b27013ddfc3b18156e094f5f40e8ee; \
                cyclonedx_sha=004b9f5cc595b797fb5423e2ae4c97bcf0f18c712ed2faee1640b09e5efd6d15; \
-               ffi_sha=254c76435c290dd74fc16505c3f3aaafd5bb5cf1aeb6104e8f47b32b73d2e881 ;; \
+               ffi_sha=254c76435c290dd74fc16505c3f3aaafd5bb5cf1aeb6104e8f47b32b73d2e881; \
+               sqlc_sha=497ae4fcdfa64c5b0c311ffe4c2bd991e43991e82e5367792ed78bc2dca27354 ;; \
         arm64) ffi_arch=aarch64; \
                gotestsum_sha=7644a4c5cd1bb978d56245aeab25a586ac5ac62adebed20a399548867c13499d; \
                cyclonedx_sha=b6dd6424755e61c0f7fcd36074fbb78798a33c52f1bd35dd177ba62eccadf404; \
-               ffi_sha=d33b7967bf20127e56ad95597d1f8400c900946ef8409c86a50d4d4426ac3931 ;; \
+               ffi_sha=d33b7967bf20127e56ad95597d1f8400c900946ef8409c86a50d4d4426ac3931; \
+               sqlc_sha=b7cae247740d0c51a1e657479e5b2d21e6fef428f596682a01bc55bf4ab8a23d ;; \
         *) echo "ci-slot: no known Go tool assets for TARGETARCH=${TARGETARCH}" >&2; exit 1 ;; \
     esac; \
     apt-get update && apt-get install -y --no-install-recommends xz-utils; \
@@ -73,6 +79,10 @@ RUN set -eu; \
         "https://github.com/CycloneDX/cyclonedx-gomod/releases/download/v${CYCLONEDX_GOMOD_VERSION}/cyclonedx-gomod_${CYCLONEDX_GOMOD_VERSION}_linux_${TARGETARCH}.tar.gz"; \
     echo "${cyclonedx_sha}  cyclonedx-gomod.tar.gz" | sha256sum -c -; \
     tar -xzf cyclonedx-gomod.tar.gz -C /out/bin cyclonedx-gomod; \
+    curl -fsSL -o sqlc.tar.gz \
+        "https://github.com/sqlc-dev/sqlc/releases/download/v${SQLC_VERSION}/sqlc_${SQLC_VERSION}_linux_${TARGETARCH}.tar.gz"; \
+    echo "${sqlc_sha}  sqlc.tar.gz" | sha256sum -c -; \
+    tar -xzf sqlc.tar.gz -C /out/bin sqlc; \
     curl -fsSL -o pact_ffi.tar.xz \
         "https://github.com/pact-foundation/pact-reference/releases/download/pact_ffi-v${PACT_FFI_VERSION}/pact_ffi-${ffi_arch}-unknown-linux-gnu.tar.xz"; \
     echo "${ffi_sha}  pact_ffi.tar.xz" | sha256sum -c -; \
@@ -267,7 +277,7 @@ ENV GOTOOLCHAIN=local \
     GOMODCACHE=/caches/go/pkg/mod \
     GOCACHE=/caches/go/build \
     PATH="/usr/local/go/bin:$PATH"
-RUN go version && gotestsum --version && cyclonedx-gomod version
+RUN go version && gotestsum --version && cyclonedx-gomod version && sqlc version
 
 # THE SMALL TOOLS, LAST (qits-1650). Every layer after a changed one is rebuilt and re-pulled by
 # every target; the layers above this one are gigabytes (Node, the JDK, fonts, two Chromiums) and

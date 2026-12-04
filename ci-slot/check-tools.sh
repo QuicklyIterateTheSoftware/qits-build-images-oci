@@ -84,7 +84,8 @@ wc
 # recipe never names either. chromium is checked separately below, since a dangling symlink would
 # still pass a bare `command -v`. go, gotestsum, cyclonedx-gomod and gcc are the Go toolchain
 # (epic qits-3101, qits-3103): go builds and tests, gotestsum writes the JUnit report,
-# cyclonedx-gomod the SBOM, and gcc links CGO for pact-go; libpact_ffi is checked below.
+# cyclonedx-gomod the SBOM, and gcc links CGO for pact-go; libpact_ffi is checked below. sqlc
+# generates the data layer of a Go service on Postgres, and QA runs it (qits-3131).
 contract_commands='
 bash
 corepack
@@ -106,6 +107,7 @@ ps
 pstree
 setsid
 skopeo
+sqlc
 ttyd
 unzip
 '
@@ -154,6 +156,10 @@ if command -v go >/dev/null 2>&1; then
   fi
   if ! cyclonedx-gomod version >/dev/null 2>&1; then
     echo "check-tools: cyclonedx-gomod does not run version" >&2
+    status=1
+  fi
+  if ! sqlc version >/dev/null 2>&1; then
+    echo "check-tools: sqlc does not run version" >&2
     status=1
   fi
   cgo_dir="$(mktemp -d)"
