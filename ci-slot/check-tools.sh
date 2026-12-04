@@ -82,13 +82,19 @@ wc
 # are vhs's own underneath (epic qits-881): vhs shells out to ttyd for the pty-over-websocket bridge
 # it drives a browser against and to ffmpeg to encode the captured frames into a GIF; the cli-tapes
 # recipe never names either. chromium is checked separately below, since a dangling symlink would
-# still pass a bare `command -v`.
+# still pass a bare `command -v`. go, gotestsum, cyclonedx-gomod and gcc are the Go toolchain
+# (epic qits-3101, qits-3103): go builds and tests, gotestsum writes the JUnit report,
+# cyclonedx-gomod the SBOM, and gcc links CGO for pact-go; libpact_ffi is checked below.
 contract_commands='
 bash
 corepack
+cyclonedx-gomod
 ffmpeg
 flock
 fuser
+gcc
+go
+gotestsum
 java
 jq
 kill
@@ -135,6 +141,49 @@ elif ! "$chromium_path" --version >/dev/null 2>&1; then
   status=1
 fi
 
+# Go (qits-3103): the pinned 1.25 toolchain, its tools running, and a CGO program linking pact-go's
+# libpact_ffi from /usr/local/lib — what `go test` of a pact-go consumer does.
+if command -v go >/dev/null 2>&1; then
+  case "$(go env GOVERSION)" in
+    go1.25.*) ;;
+    *) echo "check-tools: go is $(go env GOVERSION), not 1.25" >&2; status=1 ;;
+  esac
+  if ! gotestsum --version >/dev/null 2>&1; then
+    echo "check-tools: gotestsum does not run --version" >&2
+    status=1
+  fi
+  if ! cyclonedx-gomod version >/dev/null 2>&1; then
+    echo "check-tools: cyclonedx-gomod does not run version" >&2
+    status=1
+  fi
+  cgo_dir="$(mktemp -d)"
+  cat > "$cgo_dir/main.go" <<'GO'
+package main
+
+/*
+#cgo LDFLAGS: -lpact_ffi
+const char *pactffi_version(void);
+*/
+import "C"
+
+import "fmt"
+
+func main() { fmt.Println(C.GoString(C.pactffi_version())) }
+GO
+  printf 'module cgocheck\n\ngo 1.25\n' > "$cgo_dir/go.mod"
+  if ! ffi_version="$(cd "$cgo_dir" && CGO_ENABLED=1 go run . 2>&1)"; then
+    echo "check-tools: a CGO program does not link libpact_ffi: $ffi_version" >&2
+    status=1
+  else
+    # pact-go v2.9.1 accepts only libpact_ffi ">= 0.5.12, < 0.6.0" (ci-slot/Dockerfile).
+    case "$ffi_version" in
+      0.5.*) ;;
+      *) echo "check-tools: libpact_ffi is $ffi_version, pact-go v2 needs 0.5.x" >&2; status=1 ;;
+    esac
+  fi
+  rm -rf "$cgo_dir"
+fi
+
 # The ENTRYPOINT (qits-1540): a lease container starts with no command override, so this is what
 # runs the bootstrap script qits-ci-service hands in QITS_CI_BOOTSTRAP. Not on PATH by name-lookup
 # convention; check the fixed path directly.
@@ -145,7 +194,7 @@ fi
 
 # The runner mounts fresh named volumes on these paths, and a new volume takes the ownership of the
 # image's directory: each must exist and be the build user's, or uid 1001 cannot write to it.
-for dir in /work /work/home /cache/git /caches/m2 /caches/pnpm /caches/ci-daemon; do
+for dir in /work /work/home /cache/git /caches/m2 /caches/pnpm /caches/ci-daemon /caches/go; do
   if ! [ -d "$dir" ] || ! [ -w "$dir" ]; then
     echo "check-tools: $dir is missing or not writable by $(id -un)" >&2
     status=1

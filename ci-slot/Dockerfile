@@ -30,6 +30,55 @@ FROM moby/buildkit:v0.33.0 AS buildkit
 # the same tag, copied rather than apt-installed (bookworm's maven is 3.8, and it has no JDK 25).
 FROM maven:3.9-eclipse-temurin-25 AS maven
 
+# Go 1.25 (epic qits-3101, qits-3103): the official toolchain image, a pull like the two above, so
+# it rides the platform's registry mirror. Exact patch tag, because GOTOOLCHAIN=local below makes
+# this the only Go a step ever runs. Only /usr/local/go is copied out of it.
+FROM golang:1.25.14-bookworm AS go
+
+# The Go tools and pact-go's FFI library, fetched and checked here so ci-slot needs no xz-utils.
+# Each is a pinned GitHub release asset, like vhs and ttyd below, checked against the sha256 the
+# release publishes. Nothing exports this stage.
+#
+# - gotestsum: runs `go test` and writes the JUnit report CI reads.
+# - cyclonedx-gomod: writes the SBOM of a Go module.
+# - libpact_ffi: pact-go v2 (owner ruling: pacts via the official pact-go) links it with CGO.
+#   PACT_FFI_VERSION MUST be the one pact-go pins: pact-go v2.9.1's installer/installer.go names
+#   0.5.12 and accepts only ">= 0.5.12, < 0.6.0", because its bindings use symbols of that minor.
+#   Bump both together. Installed at pact-go's default /usr/local/lib/libpact_ffi.so, so
+#   `pact-go install` is never needed and finds it already there.
+FROM golang:1.25.14-bookworm AS gotools
+ARG TARGETARCH
+ARG GOTESTSUM_VERSION=1.13.0
+ARG CYCLONEDX_GOMOD_VERSION=1.12.0
+ARG PACT_FFI_VERSION=0.5.12
+RUN set -eu; \
+    case "${TARGETARCH}" in \
+        amd64) ffi_arch=x86_64; \
+               gotestsum_sha=11ccddeaf708ef228889f9fe2f68291a75b27013ddfc3b18156e094f5f40e8ee; \
+               cyclonedx_sha=004b9f5cc595b797fb5423e2ae4c97bcf0f18c712ed2faee1640b09e5efd6d15; \
+               ffi_sha=254c76435c290dd74fc16505c3f3aaafd5bb5cf1aeb6104e8f47b32b73d2e881 ;; \
+        arm64) ffi_arch=aarch64; \
+               gotestsum_sha=7644a4c5cd1bb978d56245aeab25a586ac5ac62adebed20a399548867c13499d; \
+               cyclonedx_sha=b6dd6424755e61c0f7fcd36074fbb78798a33c52f1bd35dd177ba62eccadf404; \
+               ffi_sha=d33b7967bf20127e56ad95597d1f8400c900946ef8409c86a50d4d4426ac3931 ;; \
+        *) echo "ci-slot: no known Go tool assets for TARGETARCH=${TARGETARCH}" >&2; exit 1 ;; \
+    esac; \
+    apt-get update && apt-get install -y --no-install-recommends xz-utils; \
+    mkdir -p /out/bin /out/lib /tmp/fetch; cd /tmp/fetch; \
+    curl -fsSL -o gotestsum.tar.gz \
+        "https://github.com/gotestyourself/gotestsum/releases/download/v${GOTESTSUM_VERSION}/gotestsum_${GOTESTSUM_VERSION}_linux_${TARGETARCH}.tar.gz"; \
+    echo "${gotestsum_sha}  gotestsum.tar.gz" | sha256sum -c -; \
+    tar -xzf gotestsum.tar.gz -C /out/bin gotestsum; \
+    curl -fsSL -o cyclonedx-gomod.tar.gz \
+        "https://github.com/CycloneDX/cyclonedx-gomod/releases/download/v${CYCLONEDX_GOMOD_VERSION}/cyclonedx-gomod_${CYCLONEDX_GOMOD_VERSION}_linux_${TARGETARCH}.tar.gz"; \
+    echo "${cyclonedx_sha}  cyclonedx-gomod.tar.gz" | sha256sum -c -; \
+    tar -xzf cyclonedx-gomod.tar.gz -C /out/bin cyclonedx-gomod; \
+    curl -fsSL -o pact_ffi.tar.xz \
+        "https://github.com/pact-foundation/pact-reference/releases/download/pact_ffi-v${PACT_FFI_VERSION}/pact_ffi-${ffi_arch}-unknown-linux-gnu.tar.xz"; \
+    echo "${ffi_sha}  pact_ffi.tar.xz" | sha256sum -c -; \
+    tar -xJf pact_ffi.tar.xz --strip-components=1 -C /out/lib "pact_ffi-${ffi_arch}-unknown-linux-gnu/libpact_ffi.so"; \
+    chmod 0755 /out/bin/* /out/lib/libpact_ffi.so
+
 FROM debian:bookworm-slim AS ci-slot
 
 ENV DEBIAN_FRONTEND=noninteractive
@@ -195,6 +244,31 @@ RUN set -eu; \
         "https://github.com/tsl0922/ttyd/releases/download/${TTYD_VERSION}/ttyd.${ttyd_arch}" \
     && chmod 0755 /usr/local/bin/ttyd
 
+# GO (epic qits-3101, qits-3103), after the heavy layers and before the small tools (qits-1650).
+# gcc and libc6-dev make CGO_ENABLED=1 builds link, which pact-go needs for libpact_ffi; ldconfig
+# puts that library on the loader path for the test binaries.
+#
+# GOTOOLCHAIN=local: a go.mod asking for a newer Go fails instead of downloading a toolchain from
+# the internet. GOPATH, GOMODCACHE and GOCACHE live under /caches/go, beside /caches/m2: a writable
+# image directory owned by `build` today, and the path a runner cache volume mounts on, like the
+# Maven repository. Both caches are safe for concurrent leases. GOPROXY is left at Go's default;
+# the mirror row comes later in epic qits-3101.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        gcc \
+        libc6-dev \
+    && rm -rf /var/lib/apt/lists/*
+COPY --from=go /usr/local/go /usr/local/go
+COPY --from=gotools /out/bin/ /usr/local/bin/
+COPY --from=gotools /out/lib/libpact_ffi.so /usr/local/lib/libpact_ffi.so
+RUN ldconfig
+ENV GOTOOLCHAIN=local \
+    GOPATH=/caches/go \
+    GOMODCACHE=/caches/go/pkg/mod \
+    GOCACHE=/caches/go/build \
+    PATH="/usr/local/go/bin:$PATH"
+RUN go version && gotestsum --version && cyclonedx-gomod version
+
 # THE SMALL TOOLS, LAST (qits-1650). Every layer after a changed one is rebuilt and re-pulled by
 # every target; the layers above this one are gigabytes (Node, the JDK, fonts, two Chromiums) and
 # each target pulls them over one shared ~1.4 MB/s line, so a package added to the first apt layer
@@ -243,14 +317,15 @@ ENV NODE_EXTRA_CA_CERTS=/etc/ssl/qits/ca-bundle.pem \
 # postgres calls getpwuid and initdb refuses uid 0 (maven-base). HOME is under /work so it is the
 # user's own; /work holds the run worktrees and /cache the warm git mirrors and package caches the
 # daemon and the runner mount there. /cache/git, /caches/m2, /caches/pnpm and /caches/ci-daemon (the
-# per-version qits-ci-daemon binary, qits-1809) exist here, owned by
+# per-version qits-ci-daemon binary, qits-1809) and /caches/go (Go's module and build caches,
+# qits-3103) exist here, owned by
 # build, because the runner mounts fresh named volumes on exactly those paths and docker gives a new
 # volume the ownership of the image's directory: without them the volumes are root's and uid 1001
 # cannot write its mirrors or caches. The safe.directory exemption is node-browser-base's, for a
 # mirror or worktree whose owner is not the user running git.
 RUN useradd --uid 1001 --user-group --home-dir /work/home --no-create-home --shell /bin/bash build \
-    && mkdir -p /work/home /cache/git /caches/m2 /caches/pnpm /caches/ci-daemon \
-    && chown build:build /work /work/home /cache /cache/git /caches /caches/m2 /caches/pnpm /caches/ci-daemon \
+    && mkdir -p /work/home /cache/git /caches/m2 /caches/pnpm /caches/ci-daemon /caches/go \
+    && chown build:build /work /work/home /cache /cache/git /caches /caches/m2 /caches/pnpm /caches/ci-daemon /caches/go \
     && git config --system --add safe.directory '*'
 
 ENV HOME=/work/home
