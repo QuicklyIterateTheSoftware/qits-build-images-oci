@@ -30,10 +30,10 @@ FROM moby/buildkit:v0.33.0 AS buildkit
 # the same tag, copied rather than apt-installed (bookworm's maven is 3.8, and it has no JDK 25).
 FROM maven:3.9-eclipse-temurin-25 AS maven
 
-# Go 1.25 (epic qits-3101, qits-3103): the official toolchain image, a pull like the two above, so
+# Go 1.27 (epic qits-3101, qits-3103, qits-3163): the official toolchain image, a pull like the two above, so
 # it rides the platform's registry mirror. Exact patch tag, because GOTOOLCHAIN=local below makes
 # this the only Go a step ever runs. Only /usr/local/go is copied out of it.
-FROM golang:1.25.14-bookworm AS go
+FROM golang:1.27.4-bookworm AS go
 
 # The Go tools and pact-go's FFI library, fetched and checked here so ci-slot needs no xz-utils.
 # Each is a pinned GitHub release asset, like vhs and ttyd below, checked against the sha256 the
@@ -49,7 +49,7 @@ FROM golang:1.25.14-bookworm AS go
 # - sqlc (qits-3131, owner ruling 2026-12-04): a Go service on Postgres writes its queries as SQL
 #   files and generates typed Go on pgx with sqlc; QA runs it to fail on stale generated code. The
 #   release binary is static, so it does not depend on the Go version above.
-FROM golang:1.25.14-bookworm AS gotools
+FROM golang:1.27.4-bookworm AS gotools
 ARG TARGETARCH
 ARG GOTESTSUM_VERSION=1.13.0
 ARG CYCLONEDX_GOMOD_VERSION=1.12.0

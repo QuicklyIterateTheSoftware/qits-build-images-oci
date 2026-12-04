@@ -143,12 +143,12 @@ elif ! "$chromium_path" --version >/dev/null 2>&1; then
   status=1
 fi
 
-# Go (qits-3103): the pinned 1.25 toolchain, its tools running, and a CGO program linking pact-go's
+# Go (qits-3103, qits-3163): the pinned 1.27 toolchain, its tools running, and a CGO program linking pact-go's
 # libpact_ffi from /usr/local/lib — what `go test` of a pact-go consumer does.
 if command -v go >/dev/null 2>&1; then
   case "$(go env GOVERSION)" in
-    go1.25.*) ;;
-    *) echo "check-tools: go is $(go env GOVERSION), not 1.25" >&2; status=1 ;;
+    go1.27.*) ;;
+    *) echo "check-tools: go is $(go env GOVERSION), not 1.27" >&2; status=1 ;;
   esac
   if ! gotestsum --version >/dev/null 2>&1; then
     echo "check-tools: gotestsum does not run --version" >&2
@@ -176,7 +176,7 @@ import "fmt"
 
 func main() { fmt.Println(C.GoString(C.pactffi_version())) }
 GO
-  printf 'module cgocheck\n\ngo 1.25\n' > "$cgo_dir/go.mod"
+  printf 'module cgocheck\n\ngo 1.27\n' > "$cgo_dir/go.mod"
   if ! ffi_version="$(cd "$cgo_dir" && CGO_ENABLED=1 go run . 2>&1)"; then
     echo "check-tools: a CGO program does not link libpact_ffi: $ffi_version" >&2
     status=1
