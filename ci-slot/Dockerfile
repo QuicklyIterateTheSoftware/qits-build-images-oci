@@ -259,10 +259,13 @@ RUN set -eu; \
 # puts that library on the loader path for the test binaries.
 #
 # GOTOOLCHAIN=local: a go.mod asking for a newer Go fails instead of downloading a toolchain from
-# the internet. GOPATH, GOMODCACHE and GOCACHE live under /caches/go, beside /caches/m2: a writable
-# image directory owned by `build` today, and the path a runner cache volume mounts on, like the
-# Maven repository. Both caches are safe for concurrent leases. GOPROXY is left at Go's default;
-# the mirror row comes later in epic qits-3101.
+# the internet. GOPATH, GOMODCACHE and GOCACHE live under /caches/go, beside /caches/m2. Only
+# GOMODCACHE (/caches/go/pkg/mod) gets a runner cache volume: modules are content-addressed and
+# go.sum verifies every one, so the cache is safe to share across runs and projects (qits-3297). The
+# directory exists in the image, owned by `build`, so the empty volume copies up that ownership
+# instead of coming up root's. GOCACHE (build output, unverified) gets no volume and stays per run
+# in the container filesystem. GOPROXY is left at Go's default; the mirror row comes later in epic
+# qits-3101.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
         gcc \
@@ -327,15 +330,18 @@ ENV NODE_EXTRA_CA_CERTS=/etc/ssl/qits/ca-bundle.pem \
 # postgres calls getpwuid and initdb refuses uid 0 (maven-base). HOME is under /work so it is the
 # user's own; /work holds the run worktrees and /cache the warm git mirrors and package caches the
 # daemon and the runner mount there. /cache/git, /caches/m2, /caches/pnpm and /caches/ci-daemon (the
-# per-version qits-ci-daemon binary, qits-1809) and /caches/go (Go's module and build caches,
-# qits-3103) exist here, owned by
-# build, because the runner mounts fresh named volumes on exactly those paths and docker gives a new
-# volume the ownership of the image's directory: without them the volumes are root's and uid 1001
-# cannot write its mirrors or caches. The safe.directory exemption is node-browser-base's, for a
-# mirror or worktree whose owner is not the user running git.
+# per-version qits-ci-daemon binary, qits-1809) exist here, owned by build, because the runner
+# mounts fresh named volumes on exactly those paths and docker gives a new volume the ownership of
+# the image's directory: without them the volumes are root's and uid 1001 cannot write its mirrors
+# or caches. /caches/go/pkg/mod (qits-3103, qits-3297) is the same story one level deeper: it is the
+# only Go path the runner mounts a shared volume on — GOMODCACHE, shared across runs and projects
+# because go.sum verifies every module — so only it, not all of /caches/go, needs to exist here for
+# the volume to copy up `build`'s ownership; GOCACHE stays out of this list because its build
+# outputs are unverified and the runner never mounts a volume there. The safe.directory exemption is
+# node-browser-base's, for a mirror or worktree whose owner is not the user running git.
 RUN useradd --uid 1001 --user-group --home-dir /work/home --no-create-home --shell /bin/bash build \
-    && mkdir -p /work/home /cache/git /caches/m2 /caches/pnpm /caches/ci-daemon /caches/go \
-    && chown build:build /work /work/home /cache /cache/git /caches /caches/m2 /caches/pnpm /caches/ci-daemon /caches/go \
+    && mkdir -p /work/home /cache/git /caches/m2 /caches/pnpm /caches/ci-daemon /caches/go/pkg/mod \
+    && chown build:build /work /work/home /cache /cache/git /caches /caches/m2 /caches/pnpm /caches/ci-daemon /caches/go /caches/go/pkg /caches/go/pkg/mod \
     && git config --system --add safe.directory '*'
 
 ENV HOME=/work/home
