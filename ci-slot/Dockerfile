@@ -339,9 +339,16 @@ ENV NODE_EXTRA_CA_CERTS=/etc/ssl/qits/ca-bundle.pem \
 # the volume to copy up `build`'s ownership; GOCACHE stays out of this list because its build
 # outputs are unverified and the runner never mounts a volume there. The safe.directory exemption is
 # node-browser-base's, for a mirror or worktree whose owner is not the user running git.
+#
+# /workspace (qits-3377) is the same story for qits-release: each step of a release request runs in
+# this image (or in release-tools, which is built on it) with the request's fresh work volume
+# mounted at /workspace. Without the directory here, the volume is root's and the first step fails
+# with `mkdir: cannot create directory '/workspace/cache': Permission denied`. A CI lease mounts
+# nothing at /workspace, so for CI it stays an empty directory nobody uses.
 RUN useradd --uid 1001 --user-group --home-dir /work/home --no-create-home --shell /bin/bash build \
     && mkdir -p /work/home /cache/git /caches/m2 /caches/pnpm /caches/ci-daemon /caches/go/pkg/mod \
     && chown build:build /work /work/home /cache /cache/git /caches /caches/m2 /caches/pnpm /caches/ci-daemon /caches/go /caches/go/pkg /caches/go/pkg/mod \
+    && install -d -o build -g build -m 0755 /workspace \
     && git config --system --add safe.directory '*'
 
 ENV HOME=/work/home
