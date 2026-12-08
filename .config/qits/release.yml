@@ -12,9 +12,9 @@
 # declared artifact after the script and before the step's exit code — so the SBOM-before-green
 # ordering the deleted file argued at length holds by construction rather than by a PUT we wrote.
 #
-# EIGHT IMAGES OUT OF ONE TREE, WHICH IS WHY BOTH SLOTS ARE THIS REPOSITORY'S. The `oci` archetype
+# NINE IMAGES OUT OF ONE TREE, WHICH IS WHY BOTH SLOTS ARE THIS REPOSITORY'S. The `oci` archetype
 # builds and pushes exactly one image, and its extractor refuses a second docker entry outright.
-# This repository declares eight and builds all eight in one step, so it spells its own
+# This repository declares nine and builds all nine in one step, so it spells its own
 # `release-request:` and `release:`. A declared slot replaces the archetype's entirely — there is no
 # per-step merging — and the two must stay the same build, which is why the loops below differ only
 # in the `--output`.
@@ -53,6 +53,13 @@
 # THE `sbom:` PATHS ARE WHERE THE STEP WRITES, NOT WHERE IT PUTS. One document per image, each at
 # the path its artifact entry declares, generated in the same single step the postlude appends to —
 # which is the only place those files exist, since steps share no working directory.
+#
+# release-tools (qits-3377) IS BUILT APART FROM THE LOOPS. Its Dockerfile is release-tools.Dockerfile
+# at the root, where qits-maintenance's scan reads its qits-release pin, and it builds on a ci-slot
+# named by CI_SLOT_IMAGE. QA has pushed nothing, so it builds on the newest released ci-slot
+# (`:latest`). The release builds on the ci-slot it has just pushed, under this release's CalVer, so
+# the two images of one release carry the same tools. Its check runs on that ci-slot before
+# release-tools is pushed; ci-slot is already out by then.
 archetype: oci
 artifacts:
   - { type: docker, name: qits/build-images/ci-base, sbom: sbom-ci-base.json }
@@ -63,6 +70,7 @@ artifacts:
   - { type: docker, name: qits/build-images/node-browser-base, sbom: sbom-node-browser-base.json }
   - { type: docker, name: qits/build-images/vhs-base, sbom: sbom-vhs-base.json }
   - { type: docker, name: qits/build-images/ci-slot, sbom: sbom-ci-slot.json }
+  - { type: docker, name: qits/build-images/release-tools, sbom: sbom-release-tools.json }
 
 release-request:
   - image: qits/build-images/ci-base:latest
@@ -86,6 +94,13 @@ release-request:
         buildctl build --frontend dockerfile.v0 \
           --local context=. --local dockerfile="$image" --opt target=check
       done
+      # release-tools, on the newest released ci-slot: its check target, which also builds the image.
+      qits_domain=${QITS_DOMAIN:?this step was told no QITS_DOMAIN}
+      buildctl build --frontend dockerfile.v0 \
+        --local context=. --local dockerfile=. --opt filename=release-tools.Dockerfile \
+        --opt build-arg:QITS_DOMAIN="$qits_domain" \
+        --opt build-arg:CI_SLOT_IMAGE="registry.qits.$qits_domain/$QITS_IMAGE_REPOSITORY/build-images/ci-slot:latest" \
+        --opt target=check
 
 release:
   - image: qits/build-images/ci-base:latest
@@ -113,9 +128,28 @@ release:
           --local context=. --local dockerfile="$image" $target \
           --output "type=image,\"name=$repository:$QITS_VERSION,$repository:latest\",push=true"
       done
+      # release-tools (qits-3377), on the ci-slot pushed above: the check, then the push.
+      ci_slot="registry.qits.$qits_domain/$QITS_IMAGE_REPOSITORY/build-images/ci-slot:$QITS_VERSION"
+      buildctl build --frontend dockerfile.v0 \
+        --local context=. --local dockerfile=. --opt filename=release-tools.Dockerfile \
+        --opt build-arg:QITS_DOMAIN="$qits_domain" --opt build-arg:CI_SLOT_IMAGE="$ci_slot" \
+        --opt target=check
+      repository="registry.qits.$qits_domain/$QITS_IMAGE_REPOSITORY/build-images/release-tools"
+      echo "releasing $repository:$QITS_VERSION and :latest"
+      buildctl build --frontend dockerfile.v0 \
+        --local context=. --local dockerfile=. --opt filename=release-tools.Dockerfile \
+        --opt build-arg:QITS_DOMAIN="$qits_domain" --opt build-arg:CI_SLOT_IMAGE="$ci_slot" \
+        --output "type=image,\"name=$repository:$QITS_VERSION,$repository:latest\",push=true"
       for image in $images; do
         qits-publish sbom from-dockerfile \
           --root-name "qits/build-images/$image" --root-version "$QITS_VERSION" \
           --dockerfile "$image/Dockerfile" \
           -o "sbom-$image.json"
       done
+      # Both build args, as the build had them: an ARG without a default is read as empty, and the
+      # document would name images that do not exist.
+      qits-publish sbom from-dockerfile \
+        --root-name qits/build-images/release-tools --root-version "$QITS_VERSION" \
+        --dockerfile release-tools.Dockerfile \
+        --build-arg QITS_DOMAIN="$qits_domain" --build-arg CI_SLOT_IMAGE="$ci_slot" \
+        -o sbom-release-tools.json

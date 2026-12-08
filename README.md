@@ -15,6 +15,7 @@ because they are one platform surface and deliberately share one release version
 | `qits/build-images/node-browser-base` | Node plus the pinned screenshot renderer (Playwright Chromium and fonts); the `app` QA step and the workspace image both build on it. Carries the [trust hook](#platform-trust-anchors) the workspace, desk and agent images start through |
 | `qits/build-images/vhs-base` | Pinned vhs/ttyd/Chromium/font stack that plays `tapes/*.tape`; the `cli-tapes` QA step and qits-maintenance's `cli-tapes` automation both build on it |
 | `qits/build-images/ci-slot` | The one CI image: every step of a run executes in it (epic qits-1481). The union of the step images above, Debian bookworm, no docker, with Go 1.27, gotestsum, cyclonedx-gomod, gcc and pact-go's libpact_ffi (qits-3103, qits-3163), and sqlc 1.31.1 (qits-3131); `ci-slot/check-tools.sh` lists the commands it must carry and the release fails without them. `ENTRYPOINT` runs `/usr/local/bin/qits-trust-init` (see [Platform trust anchors](#platform-trust-anchors)), which execs `/usr/local/bin/ci-slot-entrypoint`, which execs the bootstrap script qits-ci-service hands the container in `QITS_CI_BOOTSTRAP` — the lease container starts with no command override, so this is the only thing that ever runs; it exits 64 if the variable is unset. No `CMD`. It also carries an empty `/workspace` owned by `build`, for qits-release's work volume (qits-3377); a CI lease mounts nothing there. |
+| `qits/build-images/release-tools` | ci-slot plus the `qits-release-service` binary at `/usr/local/bin/qits-release-service`, copied from the released `qits/qits-release` image (qits-3377). qits-release runs its tool steps in it as `build`, each as `exec qits-release-service <command>`. Its Dockerfile is `release-tools.Dockerfile` at the root; see [release-tools](#release-tools). |
 
 Every release publishes every image with the release CalVer and with `latest`. The immutable
 CalVer is the release coordinate; `latest` is the channel consumed by CI configurations. Registry
@@ -45,12 +46,45 @@ docker build --target check -f ci-slot/Dockerfile .
 docker build --target check -f node-browser-base/Dockerfile .
 ```
 
+release-tools builds on a ci-slot you name, and needs the platform domain; nothing here has a
+default for either (see [release-tools](#release-tools)). Reading `qits/qits-release` from the
+platform registry needs Docker's `qits docker-credential` helper, which `qits registry-login
+--configure` sets up:
+
+```sh
+docker build --target ci-slot -t qits/build-images/ci-slot:local -f ci-slot/Dockerfile .
+docker build --build-arg QITS_DOMAIN=<domain> --build-arg CI_SLOT_IMAGE=qits/build-images/ci-slot:local \
+  --target check -f release-tools.Dockerfile .
+```
+
 Running `qits/build-images/ci-slot` by hand needs `QITS_CI_BOOTSTRAP` set, since the image has no
 `CMD` and its `ENTRYPOINT` execs that variable's contents or refuses with exit 64:
 
 ```sh
 docker run -e QITS_CI_BOOTSTRAP='echo hi' qits/build-images/ci-slot:local
 ```
+
+## release-tools
+
+`qits/build-images/release-tools` (qits-3377) is the image qits-release runs its tool steps in.
+qits-release names it in its setting `QITS_RELEASE_TOOLS_IMAGE`, by the CalVer of a release of this
+repository: `QITS_RELEASE_TOOLS_IMAGE=qits/build-images/release-tools:<calver>`.
+
+- **The binary** comes from the released service image: `ARG QITS_RELEASE_IMAGE` in
+  `release-tools.Dockerfile` names `qits/qits-release:<calver>`, and the build copies
+  `/work/qits-release-service` out of it. qits-maintenance reads that ARG default as a pin of
+  `qits/qits-release` and bumps it when qits-release releases. Its scan reads Dockerfiles only at the
+  root and directly in `docker/`, which is why this one Dockerfile is not in a directory of its own.
+- **The base** is ci-slot, named by `CI_SLOT_IMAGE`, which has no default. The release builds on the
+  ci-slot it has just pushed, so one release's two images carry the same tools. QA builds on
+  `ci-slot:latest`, because QA pushes nothing.
+- **`QITS_DOMAIN` has no default.** Every build passes it.
+- **The `check` target** runs as `build`: bash, git and the binary are there, the binary answers
+  the commands the steps call, and `/workspace` is `build`'s and writable. The release builds it
+  before it pushes the image.
+- A step runs with a fresh volume at `/workspace`. Docker gives a fresh volume the owner of the
+  image's directory, so `/workspace` exists in the image, owned by `build` (in ci-slot and again
+  here).
 
 ## Platform trust anchors
 
@@ -189,7 +223,13 @@ for i in ci-base maven-base userflows-base node-base node-docker-base node-brows
   target=; [ "$i" = ci-slot ] && target='--target ci-slot'
   docker build $target -t "qits/build-images/$i:latest" -f "$i/Dockerfile" .
 done
+docker build --build-arg QITS_DOMAIN=<domain> --build-arg CI_SLOT_IMAGE=qits/build-images/ci-slot:latest \
+  -t qits/build-images/release-tools:latest -f release-tools.Dockerfile .
 ```
+
+release-tools needs `qits/qits-release` from the platform registry, so on a cold machine with no
+registry it is the one image that cannot be rebuilt. qits-release itself cannot run without the
+platform, so nothing is lost.
 
 The 2026.821 release republished all five images after the 2026-08-20
 prune left the registry without them; the loop above was the bridge.
