@@ -118,6 +118,13 @@ release:
       done
       # `push=true` IS THE PUBLISH: each image goes from the builder straight to the registry, under
       # both names at once — the quoted `name=` is buildctl's CSV spelling of a multi-name output.
+      #
+      # THE CACHE TRAVELS WITH THE IMAGE (qits-3560). `type=inline` writes the build cache into the
+      # pushed image's config, and the next release reads it back from `:latest`. Without it, every
+      # release rebuilt every step and got new layer digests even where nothing changed (a timestamp
+      # differs), so each bump stored all nine images again: 32 GB in 36 hours on 2026-12-10. With
+      # it, an unchanged step reuses the published layer, so an unchanged image costs only a new
+      # manifest. A missing `:latest` (a cold boot) only means a full build.
       for image in $images; do
         repository="registry.qits.$qits_domain/$QITS_IMAGE_REPOSITORY/build-images/$image"
         target=''
@@ -126,6 +133,7 @@ release:
         # shellcheck disable=SC2086 # $target is zero or two words on purpose
         buildctl build --frontend dockerfile.v0 \
           --local context=. --local dockerfile="$image" $target \
+          --import-cache "type=registry,ref=$repository:latest" --export-cache type=inline \
           --output "type=image,\"name=$repository:$QITS_VERSION,$repository:latest\",push=true"
       done
       # release-tools (qits-3377), on the ci-slot pushed above: the check, then the push.
@@ -139,6 +147,7 @@ release:
       buildctl build --frontend dockerfile.v0 \
         --local context=. --local dockerfile=. --opt filename=release-tools.Dockerfile \
         --opt build-arg:QITS_DOMAIN="$qits_domain" --opt build-arg:CI_SLOT_IMAGE="$ci_slot" \
+        --import-cache "type=registry,ref=$repository:latest" --export-cache type=inline \
         --output "type=image,\"name=$repository:$QITS_VERSION,$repository:latest\",push=true"
       for image in $images; do
         qits-publish sbom from-dockerfile \
