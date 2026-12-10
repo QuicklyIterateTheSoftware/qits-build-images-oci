@@ -25,7 +25,7 @@
 # passes it (`--opt build-arg:QITS_DOMAIN=...`, `docker build --build-arg QITS_DOMAIN=...`); a build
 # without it names `registry.qits./...` and fails.
 ARG QITS_DOMAIN
-ARG QITS_RELEASE_IMAGE=registry.qits.${QITS_DOMAIN}/qits/qits-release:2026.1210.35821
+ARG QITS_RELEASE_IMAGE=registry.qits.${QITS_DOMAIN}/qits/qits-release:2026.1210.123445
 ARG CI_SLOT_IMAGE
 
 # The service image: UBI minimal with one static Go binary (CGO_ENABLED=0) at
