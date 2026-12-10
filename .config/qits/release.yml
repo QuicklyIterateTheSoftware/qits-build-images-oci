@@ -112,9 +112,11 @@ release:
       images='ci-base maven-base userflows-base node-base node-docker-base node-browser-base vhs-base ci-slot'
       # THE CHECKS FIRST, before anything is pushed: a ci-slot missing a tool, or either image whose
       # trust hook does not work (trust/test-trust.sh), fails here.
+      # The checks read the same cache as the push below, so they test the layers that are pushed.
       for image in ci-slot node-browser-base; do
         buildctl build --frontend dockerfile.v0 \
-          --local context=. --local dockerfile="$image" --opt target=check
+          --local context=. --local dockerfile="$image" --opt target=check \
+          --import-cache "type=registry,ref=registry.qits.$qits_domain/$QITS_IMAGE_REPOSITORY/build-images/$image:latest"
       done
       # `push=true` IS THE PUBLISH: each image goes from the builder straight to the registry, under
       # both names at once — the quoted `name=` is buildctl's CSV spelling of a multi-name output.
@@ -141,7 +143,8 @@ release:
       buildctl build --frontend dockerfile.v0 \
         --local context=. --local dockerfile=. --opt filename=release-tools.Dockerfile \
         --opt build-arg:QITS_DOMAIN="$qits_domain" --opt build-arg:CI_SLOT_IMAGE="$ci_slot" \
-        --opt target=check
+        --opt target=check \
+        --import-cache "type=registry,ref=registry.qits.$qits_domain/$QITS_IMAGE_REPOSITORY/build-images/release-tools:latest"
       repository="registry.qits.$qits_domain/$QITS_IMAGE_REPOSITORY/build-images/release-tools"
       echo "releasing $repository:$QITS_VERSION and :latest"
       buildctl build --frontend dockerfile.v0 \
