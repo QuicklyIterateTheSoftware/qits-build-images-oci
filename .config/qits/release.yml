@@ -1,15 +1,66 @@
-# The old release-request:/release: slots were removed in qits-3756 because qits-release never ran
-# them. What they did that qits-release does not yet do is tracked in qits-3883: building and
-# check-gating (ci-slot tools, trust test) NINE images out of one tree, and the layer cache.
-# The `oci` archetype builds exactly one image.
+# The images are built by qits-release from the `build:` maps below (qits-3883): one Dockerfile
+# per image, each pushed with :latest as a tag of the same build; the stages named in `check:`
+# are built first and fail the image. The `oci` archetype builds exactly one image, so
+# this file declares no steps.
 archetype: oci
 artifacts:
-  - { type: docker, name: qits/build-images/ci-base, sbom: sbom-ci-base.json }
-  - { type: docker, name: qits/build-images/maven-base, sbom: sbom-maven-base.json }
-  - { type: docker, name: qits/build-images/userflows-base, sbom: sbom-userflows-base.json }
-  - { type: docker, name: qits/build-images/node-base, sbom: sbom-node-base.json }
-  - { type: docker, name: qits/build-images/node-docker-base, sbom: sbom-node-docker-base.json }
-  - { type: docker, name: qits/build-images/node-browser-base, sbom: sbom-node-browser-base.json }
-  - { type: docker, name: qits/build-images/vhs-base, sbom: sbom-vhs-base.json }
-  - { type: docker, name: qits/build-images/ci-slot, sbom: sbom-ci-slot.json }
-  - { type: docker, name: qits/build-images/release-tools, sbom: sbom-release-tools.json }
+  - type: docker
+    name: qits/build-images/ci-base
+    sbom: sbom-ci-base.json
+    build:
+      dockerfile: ci-base/Dockerfile
+      latest: true
+  - type: docker
+    name: qits/build-images/maven-base
+    sbom: sbom-maven-base.json
+    build:
+      dockerfile: maven-base/Dockerfile
+      latest: true
+  - type: docker
+    name: qits/build-images/userflows-base
+    sbom: sbom-userflows-base.json
+    build:
+      dockerfile: userflows-base/Dockerfile
+      latest: true
+  - type: docker
+    name: qits/build-images/node-base
+    sbom: sbom-node-base.json
+    build:
+      dockerfile: node-base/Dockerfile
+      latest: true
+  - type: docker
+    name: qits/build-images/node-docker-base
+    sbom: sbom-node-docker-base.json
+    build:
+      dockerfile: node-docker-base/Dockerfile
+      latest: true
+  - type: docker
+    name: qits/build-images/node-browser-base
+    sbom: sbom-node-browser-base.json
+    build:
+      dockerfile: node-browser-base/Dockerfile
+      check: [check]
+      latest: true
+  - type: docker
+    name: qits/build-images/vhs-base
+    sbom: sbom-vhs-base.json
+    build:
+      dockerfile: vhs-base/Dockerfile
+      latest: true
+  - type: docker
+    name: qits/build-images/ci-slot
+    sbom: sbom-ci-slot.json
+    build:
+      dockerfile: ci-slot/Dockerfile
+      target: ci-slot
+      check: [check]
+      latest: true
+  - type: docker
+    name: qits/build-images/release-tools
+    sbom: sbom-release-tools.json
+    build:
+      dockerfile: release-tools.Dockerfile
+      latest: true
+      args:
+        CI_SLOT_IMAGE: "${IMAGE:qits/build-images/ci-slot}"
+      check: [check]
