@@ -190,6 +190,40 @@ GO
   rm -rf "$cgo_dir"
 fi
 
+# A release request's own image builder (qits-3959): rootless buildkitd, its runc and rootlesskit,
+# the same version as buildctl, and newuidmap/newgidmap with one file capability each and no setuid
+# bit. Only checked here: whether the builder runs is the release container's lease, not the image.
+for command in buildkitd buildkit-runc rootlesskit newuidmap newgidmap getcap; do
+  if ! command -v "$command" >/dev/null 2>&1; then
+    echo "check-tools: $command is missing from this image (the release image builder)" >&2
+    status=1
+  fi
+done
+if command -v buildkitd >/dev/null 2>&1; then
+  bk="$(buildkitd --version 2>&1)"; bc="$(buildctl --version 2>&1)"
+  if [ "$(echo "$bk" | awk '{print $3}')" != "$(echo "$bc" | awk '{print $3}')" ]; then
+    echo "check-tools: buildkitd ($bk) and buildctl ($bc) are not one version" >&2
+    status=1
+  fi
+fi
+if command -v getcap >/dev/null 2>&1; then
+  for pair in newuidmap:cap_setuid newgidmap:cap_setgid; do
+    tool="${pair%%:*}"; cap="${pair#*:}"
+    path="$(command -v "$tool" || true)"
+    if [ -z "$path" ] || ! getcap "$path" | grep -q "$cap=ep"; then
+      echo "check-tools: $tool has no $cap=ep file capability" >&2
+      status=1
+    elif [ -u "$path" ]; then
+      echo "check-tools: $tool is still setuid" >&2
+      status=1
+    fi
+  done
+fi
+if ! grep -q '^build:100000:65536$' /etc/subuid || ! grep -q '^build:100000:65536$' /etc/subgid; then
+  echo "check-tools: build has no 100000:65536 range in /etc/subuid and /etc/subgid" >&2
+  status=1
+fi
+
 # The ENTRYPOINT (qits-1540): a lease container starts with no command override, so this is what
 # runs the bootstrap script qits-ci-service hands in QITS_CI_BOOTSTRAP. Not on PATH by name-lookup
 # convention; check the fixed path directly.

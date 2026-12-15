@@ -26,6 +26,10 @@
 # Statically linked, so it runs on glibc as it does on musl.
 FROM moby/buildkit:v0.33.0 AS buildkit
 
+# Rootless BuildKit (qits-3959): a release request builds its images in its own container, under its
+# own memory, instead of queueing for the node's shared builder. The same version as buildctl above.
+FROM moby/buildkit:v0.33.0-rootless AS buildkit-rootless
+
 # Temurin JDK 25 and Maven 3.9: maven-base's `maven:3.9-eclipse-temurin-25`, the glibc variant of
 # the same tag, copied rather than apt-installed (bookworm's maven is 3.8, and it has no JDK 25).
 FROM maven:3.9-eclipse-temurin-25 AS maven
@@ -139,6 +143,22 @@ RUN ln -s /usr/share/maven/bin/mvn /usr/bin/mvn \
 
 # buildctl, the client for the platform-owned buildkitd.
 COPY --from=buildkit /usr/bin/buildctl /usr/local/bin/buildctl
+
+# A release request's own image builder (qits-3959): buildkitd, its runc and rootlesskit from the
+# rootless image of the same version, and Debian's newuidmap/newgidmap. Those two lose their setuid
+# bit for one file capability each, as the rootless image has them: a release container that may
+# make user namespaces runs as 1001 with SETUID and SETGID only in its bounding set, never as root,
+# so they are the only way the id maps of the build's namespace are written. A container without
+# that leave (every CI lease, a release container on an AppArmor host) cannot use them: under
+# no-new-privileges file capabilities do nothing. useradd below gives build its /etc/subuid and
+# /etc/subgid range (100000:65536).
+COPY --from=buildkit-rootless /usr/bin/buildkitd /usr/bin/buildkit-runc /usr/bin/rootlesskit /usr/local/bin/
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends uidmap libcap2-bin \
+    && rm -rf /var/lib/apt/lists/* \
+    && chmod u-s /usr/bin/newuidmap /usr/bin/newgidmap \
+    && setcap cap_setuid=ep /usr/bin/newuidmap \
+    && setcap cap_setgid=ep /usr/bin/newgidmap
 
 # Fonts in their own layer, node-browser-base's exact stack: the screenshot renderer is the fonts as
 # much as the Chromium, and the app QA step now renders here.
@@ -352,7 +372,9 @@ RUN useradd --uid 1001 --user-group --home-dir /work/home --no-create-home --she
     && git config --system --add safe.directory '*'
 
 ENV HOME=/work/home
-USER build
+# By number (qits-3959): a release container that may make user namespaces must name a uid and gid
+# that are not 0, and a name proves neither.
+USER 1001:1001
 WORKDIR /work
 
 # THE ENTRYPOINT. The lease container starts this image with no command override — the runner's

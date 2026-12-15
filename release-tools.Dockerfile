@@ -41,7 +41,7 @@ FROM ${CI_SLOT_IMAGE} AS release-tools
 USER root
 RUN install -d -o build -g build -m 0755 /workspace
 COPY --from=qits-release --chmod=0755 /work/qits-release-service /usr/local/bin/qits-release-service
-USER build
+USER 1001:1001
 
 # THE CHECK, a target of its own, like ci-slot's: the release builds it before it pushes. It runs as
 # `build`, the user a release step runs as. Nothing exports this stage.
