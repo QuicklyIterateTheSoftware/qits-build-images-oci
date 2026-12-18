@@ -225,22 +225,18 @@ if command -v gomobile >/dev/null 2>&1 && ! gomobile version 2>&1 | grep -q '^go
   status=1
 fi
 if [ "$(uname -m)" = x86_64 ]; then
-  api=''; build_tools=''
-  if ! installed="$(sdkmanager --list_installed 2>&1)"; then
-    echo "check-tools: sdkmanager does not run --list_installed: $installed" >&2
-    status=1
-  else
-    api="$(find "$ANDROID_HOME/platforms" -mindepth 1 -maxdepth 1 -name 'android-*' -printf '%f\n' 2>/dev/null | head -1)"
-    build_tools="$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -printf '%f\n' 2>/dev/null | head -1)"
-    for package in platform-tools "platforms;$api" "build-tools;$build_tools" "ndk;$(basename "$ANDROID_NDK_HOME")" \
-        emulator "system-images;$api;google_apis;x86_64"; do
-      # The Android CLI behind sdkmanager (cmdline-tools 24.0) lists paths with `/`, not `;`.
-      if ! echo "$installed" | grep -q "^ *$(echo "$package" | tr ';' '/')[[:space:]]"; then
-        echo "check-tools: sdkmanager --list_installed does not name $package" >&2
-        status=1
-      fi
-    done
-  fi
+  # Not `sdkmanager --list_installed`: the Android CLI behind it (cmdline-tools 24.0) takes a write
+  # lock in the root-owned /opt/android-sdk/.sdk and reaches dl.google.com, so it fails for the
+  # `build` user with no network. Every installed package leaves its package.xml instead.
+  api="$(find "$ANDROID_HOME/platforms" -mindepth 1 -maxdepth 1 -name 'android-*' -printf '%f\n' 2>/dev/null | head -1)"
+  build_tools="$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -printf '%f\n' 2>/dev/null | head -1)"
+  for path in platform-tools "platforms/$api" "build-tools/$build_tools" "ndk/$(basename "$ANDROID_NDK_HOME")" \
+      emulator "system-images/$api/google_apis/x86_64"; do
+    if ! [ -f "$ANDROID_HOME/$path/package.xml" ]; then
+      echo "check-tools: $path is not installed (no $ANDROID_HOME/$path/package.xml)" >&2
+      status=1
+    fi
+  done
   if ! [ -d "$ANDROID_NDK_HOME/toolchains/llvm" ]; then
     echo "check-tools: ANDROID_NDK_HOME ($ANDROID_NDK_HOME) holds no NDK" >&2
     status=1

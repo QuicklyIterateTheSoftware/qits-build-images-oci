@@ -124,8 +124,10 @@ RUN GOBIN=/out/bin go install -trimpath \
 #   checksum in Google's repository manifest. Since cmdline-tools 24.0, `sdkmanager` is a shell
 #   wrapper over the native "Android CLI" (`cmdline-tools/latest/bin/android`, x86_64 ELF): it
 #   unpacks that CLI into $HOME/.android on first use (root's here, removed below; the `build`
-#   user's on first use in a container), needs no `--licenses` any more (kept for an older pin) and
-#   collects no usage data unless opted in. build-tools carries apksigner and zipalign. The
+#   user's on first use in a container) and needs no `--licenses` any more (kept for an older pin).
+#   It collects usage data unless given `--no-metrics`, and even `--list_installed` takes a write
+#   lock in /opt/android-sdk/.sdk and reaches dl.google.com, so it runs only here, as root, and
+#   check-tools.sh checks the install by its package.xml files instead. build-tools carries apksigner and zipalign. The
 #   emulator and the x86_64 system image are for CI's instrumented tests; they need KVM at run
 #   time, which is the lease's business, not the image's. `platform-tools` and `emulator` have no
 #   versioned package path, so they come at the newest stable revision when this layer is built.
