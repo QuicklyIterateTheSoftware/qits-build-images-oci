@@ -85,7 +85,9 @@ wc
 # still pass a bare `command -v`. go, gotestsum, cyclonedx-gomod and gcc are the Go toolchain
 # (epic qits-3101, qits-3103): go builds and tests, gotestsum writes the JUnit report,
 # cyclonedx-gomod the SBOM, and gcc links CGO for pact-go; libpact_ffi is checked below. sqlc
-# generates the data layer of a Go service on Postgres, and QA runs it (qits-3131).
+# generates the data layer of a Go service on Postgres, and QA runs it (qits-3131). gradle, gomobile
+# and gobind build the Android app and its Go core (epic qits-2397); they and the SDK are checked
+# further down.
 contract_commands='
 bash
 corepack
@@ -95,7 +97,10 @@ flock
 fuser
 gcc
 go
+gobind
+gomobile
 gotestsum
+gradle
 java
 jq
 kill
@@ -190,6 +195,70 @@ GO
   rm -rf "$cgo_dir"
 fi
 
+# Android (epic qits-2397, qits-4163): JDK 21 for Gradle and AGP, Gradle from the image, gomobile and
+# gobind, and on amd64 the SDK packages ci-slot/Dockerfile's `android` stage installs. The SDK is
+# skipped on any other arch, where Google ships no Linux host tools and the Dockerfile leaves it
+# empty. JDK 21's cacerts must resolve to the trust layout's java-cacerts, as JDK 25's does.
+if ! jdk21="$(/opt/jdk-21/bin/java -version 2>&1)"; then
+  echo "check-tools: /opt/jdk-21/bin/java does not run -version: $jdk21" >&2
+  status=1
+else
+  case "$jdk21" in
+    *'version "21.'*) ;;
+    *) echo "check-tools: /opt/jdk-21 is not JDK 21: $(echo "$jdk21" | head -1)" >&2; status=1 ;;
+  esac
+fi
+if [ "$(readlink -f /opt/jdk-21/lib/security/cacerts)" != /etc/ssl/qits/java-cacerts ]; then
+  echo "check-tools: /opt/jdk-21/lib/security/cacerts resolves to $(readlink -f /opt/jdk-21/lib/security/cacerts), not /etc/ssl/qits/java-cacerts" >&2
+  status=1
+elif ! /opt/jdk-21/bin/keytool -list -cacerts -storepass changeit >/dev/null 2>&1; then
+  echo "check-tools: JDK 21's keytool cannot read the trust layout's java-cacerts" >&2
+  status=1
+fi
+if ! gradle_out="$(JAVA_HOME=/opt/jdk-21 gradle --version 2>&1)"; then
+  echo "check-tools: gradle does not run --version on JDK 21: $gradle_out" >&2
+  status=1
+fi
+# Outside a module `gomobile version` cannot name its own version, but it still answers.
+if command -v gomobile >/dev/null 2>&1 && ! gomobile version 2>&1 | grep -q '^gomobile version'; then
+  echo "check-tools: gomobile does not run version" >&2
+  status=1
+fi
+if [ "$(uname -m)" = x86_64 ]; then
+  api=''; build_tools=''
+  if ! installed="$(sdkmanager --list_installed 2>&1)"; then
+    echo "check-tools: sdkmanager does not run --list_installed: $installed" >&2
+    status=1
+  else
+    api="$(find "$ANDROID_HOME/platforms" -mindepth 1 -maxdepth 1 -name 'android-*' -printf '%f\n' 2>/dev/null | head -1)"
+    build_tools="$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -printf '%f\n' 2>/dev/null | head -1)"
+    for package in platform-tools "platforms;$api" "build-tools;$build_tools" "ndk;$(basename "$ANDROID_NDK_HOME")" \
+        emulator "system-images;$api;google_apis;x86_64"; do
+      # The Android CLI behind sdkmanager (cmdline-tools 24.0) lists paths with `/`, not `;`.
+      if ! echo "$installed" | grep -q "^ *$(echo "$package" | tr ';' '/')[[:space:]]"; then
+        echo "check-tools: sdkmanager --list_installed does not name $package" >&2
+        status=1
+      fi
+    done
+  fi
+  if ! [ -d "$ANDROID_NDK_HOME/toolchains/llvm" ]; then
+    echo "check-tools: ANDROID_NDK_HOME ($ANDROID_NDK_HOME) holds no NDK" >&2
+    status=1
+  fi
+  for check in 'adb version' 'apksigner --version' 'emulator -version'; do
+    if ! out="$($check 2>&1)"; then
+      echo "check-tools: $check fails: $(echo "$out" | tail -3 | tr '\n' ' ')" >&2
+      status=1
+    fi
+  done
+  if [ -n "$build_tools" ] && ! [ -x "$ANDROID_HOME/build-tools/$build_tools/zipalign" ]; then
+    echo "check-tools: zipalign is missing from build-tools;$build_tools" >&2
+    status=1
+  fi
+else
+  echo "check-tools: $(uname -m): no Linux host build of the Android SDK, its checks skipped"
+fi
+
 # A release request's own image builder (qits-3959): rootless buildkitd, its runc and rootlesskit,
 # the same version as buildctl, and newuidmap/newgidmap with one file capability each and no setuid
 # bit. Only checked here: whether the builder runs is the release container's lease, not the image.
@@ -235,7 +304,7 @@ fi
 # The runner mounts fresh named volumes on these paths, and a new volume takes the ownership of the
 # image's directory: each must exist and be the build user's, or uid 1001 cannot write to it.
 # /workspace is where qits-release mounts a release request's work volume (qits-3377).
-for dir in /work /work/home /cache/git /caches/m2 /caches/pnpm /caches/ci-daemon /caches/go /caches/go/pkg/mod /workspace; do
+for dir in /work /work/home /cache/git /caches/m2 /caches/pnpm /caches/ci-daemon /caches/go /caches/go/pkg/mod /caches/gradle /workspace; do
   if ! [ -d "$dir" ] || ! [ -w "$dir" ]; then
     echo "check-tools: $dir is missing or not writable by $(id -un)" >&2
     status=1
