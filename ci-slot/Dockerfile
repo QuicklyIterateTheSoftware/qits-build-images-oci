@@ -500,7 +500,7 @@ RUN apt-get update \
 # for it FIRST, with JAVA_HOME pointing there, and then for JDK 25, whose run re-seeds
 # public-cacerts and java-cacerts from its own store. Both JDKs' cacerts then resolve to the one
 # java-cacerts that qits-trust-init rewrites, so Gradle trusts the platform anchors (and so reaches
-# https://mirror.qits.<domain>) exactly as Maven does. One PKCS12 store serves both JDKs.
+# https://registry.qits.<domain>) exactly as Maven does. One PKCS12 store serves both JDKs.
 COPY --chmod=0755 trust/qits-trust-layout trust/qits-trust-init /usr/local/bin/
 RUN JAVA_HOME=/opt/jdk-21 qits-trust-layout \
     && qits-trust-layout \
