@@ -182,6 +182,7 @@ RUN set -eu; \
     mkdir -p /opt/android-sdk; \
     if [ "${TARGETARCH}" != amd64 ]; then \
         echo "ci-slot: no Linux ${TARGETARCH} build of the Android SDK host tools; /opt/android-sdk stays empty" >&2; \
+        mkdir -p /opt/android-sdk-core /opt/android-ndk /opt/android-system-images /opt/android-emulator; \
         exit 0; \
     fi; \
     curl -fsSL -o /tmp/cmdline-tools.zip \
@@ -203,7 +204,11 @@ RUN set -eu; \
         "system-images;android-${ANDROID_PLATFORM};google_apis;x86_64"; \
     "$sdkmanager" --sdk_root=/opt/android-sdk --list_installed; \
     rm -rf /opt/android-sdk/.temp /opt/android-sdk/.downloadIntermediates /root/.android; \
-    chmod -R a+rX /opt/android-sdk
+    chmod -R a+rX /opt/android-sdk; \
+    mv /opt/android-sdk/ndk /opt/android-ndk; \
+    mv /opt/android-sdk/system-images /opt/android-system-images; \
+    mv /opt/android-sdk/emulator /opt/android-emulator; \
+    mv /opt/android-sdk /opt/android-sdk-core
 
 FROM debian:bookworm-slim AS ci-slot
 
@@ -235,7 +240,13 @@ RUN apt-get update \
 # its own whose digest depends only on the `android` stage, never on the layers below it, so
 # rebuilding ci-slot for anything else keeps these digests and a slow link (qits-1809) pulls them
 # once. JDK 21's cacerts joins the trust layout further down, with JDK 25's.
-COPY --link --from=android /opt/android-sdk /opt/android-sdk
+# Split /opt/android-sdk into separate --link layers (core SDK, NDK, system-images, emulator)
+# so no single OCI blob combines all of them past the registry's layer cap and BuildKit can
+# push, pull and cache each tree independently.
+COPY --link --from=android /opt/android-sdk-core /opt/android-sdk
+COPY --link --from=android /opt/android-ndk /opt/android-sdk/ndk
+COPY --link --from=android /opt/android-system-images /opt/android-sdk/system-images
+COPY --link --from=android /opt/android-emulator /opt/android-sdk/emulator
 COPY --link --from=android /opt/gradle /opt/gradle
 COPY --link --from=android /opt/jdk-21 /opt/jdk-21
 ARG ANDROID_NDK_VERSION
