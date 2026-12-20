@@ -48,13 +48,17 @@ USER 1001:1001
 #
 # - bash and git: the step wrapper runs a step's script with bash when it is there, and the steps
 #   work in git worktrees.
+# - skopeo (ci-slot's): the preparer pushes each release image with it (qits-4259). The image is
+#   built in its request's container with no credential and exported as an OCI image layout onto
+#   the request's volume; the preparer pushes that layout with the push token. Without skopeo no
+#   release image is pushed.
 # - the binary runs and knows its commands: a command given an argument refuses with exit 2 and one
 #   line on stderr, which touches nothing. Exit 2 with that line is the pass; any other result
 #   (a missing binary, a loader error, a binary that does not know the command) fails.
 # - /workspace is the build user's and writable.
 FROM release-tools AS check
 RUN set -eu; \
-    for command in bash git qits-release-service; do \
+    for command in bash git skopeo qits-release-service; do \
         command -v "$command" >/dev/null || { echo "release-tools: $command is missing" >&2; exit 1; }; \
     done; \
     for command in check-lockfile-origins check-application-consistency check-pact-parity collect-reports automation-publish; do \
@@ -67,7 +71,7 @@ RUN set -eu; \
     done; \
     [ "$(stat -c %U /workspace)" = build ] || { echo "release-tools: /workspace is not build's" >&2; exit 1; }; \
     touch /workspace/.probe && rm /workspace/.probe; \
-    echo "release-tools: bash, git, qits-release-service and a writable /workspace present"
+    echo "release-tools: bash, git, skopeo, qits-release-service and a writable /workspace present"
 
 # The image itself: a build that names no target gets the last stage.
 FROM release-tools

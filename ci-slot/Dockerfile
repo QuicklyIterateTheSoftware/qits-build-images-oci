@@ -221,7 +221,8 @@ ENV DEBIAN_FRONTEND=noninteractive
 #   userflow catalogues shell `git http-backend`). There is no Debian package to add for it.
 # - util-linux: `setsid --ctty` for the daemon repositories' PTY suites (maven-base). Essential on
 #   Debian, named anyway so nobody removes it by accident.
-# - skopeo: userflows-base's, for qits-artifacts' OCI userflow stories.
+# - skopeo: userflows-base's, for qits-artifacts' OCI userflow stories; release-tools, which is
+#   built on this image, pushes every release image with it from the preparer (qits-4259).
 # - gpg: NodeSource's setup script below needs it to add its key.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
