@@ -22,6 +22,10 @@ artifacts:
     build:
       dockerfile: userflows-base/Dockerfile
       latest: true
+      # The large images go without stamping their layers: nothing rolls them out, and stamping
+      # the cached layers again took over five minutes of every release (qits-5243). A release that
+      # changes nothing still gives the same digest, as its layers come from the cache.
+      rewrite-timestamp: false
   - type: docker
     name: qits/build-images/node-base
     sbom: sbom-node-base.json
@@ -41,14 +45,15 @@ artifacts:
       dockerfile: node-browser-base/Dockerfile
       check: [check]
       latest: true
+      # See userflows-base.
+      rewrite-timestamp: false
   - type: docker
     name: qits/build-images/vhs-base
     sbom: sbom-vhs-base.json
     build:
       dockerfile: vhs-base/Dockerfile
       latest: true
-      # Nothing rolls this image out, and stamping its cached layers again took 25 s of every
-      # release (qits-5243). First of the large images to go without it.
+      # See userflows-base.
       rewrite-timestamp: false
   - type: docker
     name: qits/build-images/ci-slot
@@ -58,6 +63,8 @@ artifacts:
       target: ci-slot
       check: [check]
       latest: true
+      # See userflows-base.
+      rewrite-timestamp: false
   - type: docker
     name: qits/build-images/release-tools
     sbom: sbom-release-tools.json
