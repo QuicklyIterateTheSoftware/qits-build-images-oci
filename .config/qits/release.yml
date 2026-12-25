@@ -47,6 +47,9 @@ artifacts:
     build:
       dockerfile: vhs-base/Dockerfile
       latest: true
+      # Nothing rolls this image out, and stamping its cached layers again took 25 s of every
+      # release (qits-5243). First of the large images to go without it.
+      rewrite-timestamp: false
   - type: docker
     name: qits/build-images/ci-slot
     sbom: sbom-ci-slot.json
