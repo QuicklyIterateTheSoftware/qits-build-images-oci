@@ -4,7 +4,7 @@
 # init's /etc/qits/init.d hook mechanism (epic qits-2525, qits-2656): a hook's export reaching the
 # exec'd command, a failing hook not stopping the exec, name order, and no hook directory changing
 # nothing — all through the QITS_INIT_HOOK_DIR override, so this needs no root and no real
-# /etc/qits/init.d either.
+# /etc/qits/init.d either. And QITS_INIT_TIMES (qits-5438), the times the init hands to the command.
 #
 #   sh trust/test-trust.sh               simulate: lay out a temp copy of this machine's system bundle
 #                                        and JDK cacerts (QITS_TRUST_DIR, QITS_TRUST_SYSTEM_BUNDLE, a
@@ -51,6 +51,9 @@ trap cleanup EXIT
 trap 'exit 1' INT TERM
 export HOME="$tmp/home"
 mkdir -p "$HOME"
+# No start below runs this machine's own hooks unless it says so: in a workspace container they are
+# real daemons (qits certificate keep, qits egress forward), which would outlive the test.
+export QITS_INIT_HOOK_DIR="$tmp/no-such-init-d"
 
 # THE SUBJECT. Simulate builds a layout of its own in $tmp; installed uses the image's.
 if [ "$mode" = simulate ]; then
@@ -307,6 +310,14 @@ else
   fail "anchors.pem does not hold exactly the one certificate"
 fi
 
+# No cp in a start (qits-5438): on ZFS it waits for the sync of a file written a moment before.
+mkdir -p "$tmp/no-cp"
+printf '#!/bin/sh\n: >"%s/cp-ran"\nexit 1\n' "$tmp" >"$tmp/no-cp/cp"
+chmod 0755 "$tmp/no-cp/cp"
+PATH="$tmp/no-cp:$PATH" QITS_TRUST_ANCHORS=$anchors sh "$init" true 2>"$tmp/init.err"
+if ! [ -e "$tmp/cp-ran" ] && ! [ -s "$tmp/init.err" ]; then pass "the init copies without cp"
+else fail "the init ran cp: stderr '$(cat "$tmp/init.err")'"; fi
+
 # Every client, past TLS, as this non-root uid.
 for entry in $clients; do
   probe=${entry%%:*} tool=${entry#*:}
@@ -528,6 +539,93 @@ FAKE
   fi
   rm -rf "$whookdir"
 fi
+
+# 8. QITS_INIT_TIMES (qits-5438): the times of the start, handed to the command. Only the shape is
+# judged, never how long anything took. times_of blanks the digits, so one line shows keys and order.
+times_of() { printf '%s\n' "$1" | sed -n 's/^QITS_INIT_TIMES=//p' | sed 's/=[0-9][0-9]*/=N/g'; }
+expect_times() { # <what> <expected line> <env output>
+  if [ "$(times_of "$3")" = "$2" ] && ! [ -s "$tmp/times.err" ]; then pass "$1"
+  else fail "$1: QITS_INIT_TIMES '$(times_of "$3")', expected '$2', stderr '$(cat "$tmp/times.err")'"; fi
+}
+thookdir="$tmp/init.d-times"
+mkdir -p "$thookdir"
+# The first hook tries to break the times: it sets and exports the names the init uses.
+cat >"$thookdir/10-quiet.sh" <<'HOOK'
+export QITS_INIT_TIMES=hook hook=/x/y.sh qits_init_now=junk qits_init_ms=junk qits_init_from=08 qits_init_hook=junk
+HOOK
+printf 'false\n' >"$thookdir/20-bad.sh"
+printf 'exit 0\n' >"$thookdir/30 odd=name.sh"
+
+keytool_time=''
+if [ -n "$java_store" ] && [ -n "$keytool" ]; then keytool_time=' keytool=N'; fi
+times_env=$(QITS_TRUST_ANCHORS=$anchors QITS_INIT_TIMES='begin=1 old=2' qits_init_times=old \
+  QITS_INIT_HOOK_DIR="$thookdir" sh "$init" env 2>"$tmp/times.err")
+# The failing hook's one line is the only output there may be.
+if [ "$(cat "$tmp/times.err")" = "qits-trust-init: hook $thookdir/20-bad.sh failed" ]; then : >"$tmp/times.err"; fi
+expect_times "QITS_INIT_TIMES has every step in order, a failing hook's too, and replaces an inherited value" \
+  "begin=N anchors=N$keytool_time stores=N 10-quiet.sh=N 20-bad.sh=N 30_odd_name.sh=N" "$times_env"
+if printf '%s\n' "$times_env" | grep -q '^qits_init_'; then fail "the init's own variables reach the command"
+else pass "the init's own variables do not reach the command"; fi
+
+times_env=$(env -u QITS_TRUST_ANCHORS sh "$init" env 2>"$tmp/times.err")
+expect_times "without anchors and hooks: begin and stores alone" "begin=N stores=N" "$times_env"
+
+times_env=$(QITS_TRUST_ANCHORS=garbage sh "$init" env 2>"$tmp/times.err")
+if [ "$(wc -l <"$tmp/times.err")" = 1 ]; then : >"$tmp/times.err"; fi
+expect_times "malformed anchors: the check and the reset are timed" "begin=N anchors=N stores=N" "$times_env"
+
+# A known uptime gives exact values: no leading zero is read as octal, begin is absolute.
+for case in '20287871.16 1.00|begin=20287871160 stores=0' '0.08 0.00|begin=80 stores=0' '0.00 0.00|begin=0 stores=0'; do
+  printf '%s\n' "${case%%|*}" >"$tmp/uptime"
+  times_env=$(QITS_UPTIME_FILE="$tmp/uptime" env -u QITS_TRUST_ANCHORS sh "$init" env 2>"$tmp/times.err")
+  if printf '%s\n' "$times_env" | grep -qx "QITS_INIT_TIMES=${case#*|}" && ! [ -s "$tmp/times.err" ]; then
+    pass "uptime '${case%%|*}' gives ${case#*|}"
+  else
+    fail "uptime '${case%%|*}': '$(printf '%s\n' "$times_env" | grep '^QITS_INIT_TIMES=')', stderr '$(cat "$tmp/times.err")'"
+  fi
+done
+
+# No usable uptime: no variable, not even an inherited one, and a start as quiet as ever. Once with
+# anchors, for the clock readings in apply; keytool is slow, so the other cases go without.
+rm -f "$tmp/uptime"
+printf 'export HOOK_TEST_TIMES=ran\n' >"$thookdir/10-quiet.sh"
+rm -f "$thookdir/20-bad.sh"
+for case in MISSING DIRECTORY '' 'junk' '12' '12.3' '1.2.3' '-5.00 1.00' '1x.00' '$(id).00' '99999999999999999999.00' '.16'; do
+  case $case in
+    MISSING) uptime="$tmp/no-such-uptime" ;;
+    DIRECTORY) uptime=$tmp ;;
+    *) uptime="$tmp/uptime"; printf '%s\n' "$case" >"$uptime" ;;
+  esac
+  if [ "$case" = MISSING ]; then case_anchors=$anchors; else case_anchors=''; fi
+  times_env=$(QITS_UPTIME_FILE="$uptime" QITS_INIT_TIMES=old QITS_TRUST_ANCHORS=$case_anchors \
+    QITS_INIT_HOOK_DIR="$thookdir" sh "$init" env 2>"$tmp/times.err")
+  status=$?
+  if [ "$status" = 0 ] && printf '%s\n' "$times_env" | grep -qx 'HOOK_TEST_TIMES=ran' \
+    && ! printf '%s\n' "$times_env" | grep -q '^QITS_INIT_TIMES=' && ! [ -s "$tmp/times.err" ]; then
+    pass "uptime '$case': the start goes on, quiet, without times"
+  else
+    fail "uptime '$case': exit $status, stderr '$(cat "$tmp/times.err")'"
+  fi
+done
+
+# A hook's background child holds no start open. The child waits for a file that is made only once
+# the command has run, so an init that waited for it would get there only after the child gave up,
+# minutes later, and the command would find child-done.
+rm -f "$thookdir"/*.sh
+cat >"$thookdir/10-background.sh" <<HOOK
+( i=0; while [ -d "$tmp" ] && ! [ -e "$tmp/release-child" ] && [ "\$i" -lt 3000 ]; do sleep 0.1; i=\$((i + 1)); done
+  [ -d "$tmp" ] && : >"$tmp/child-done" ) &
+HOOK
+QITS_INIT_HOOK_DIR="$thookdir" env -u QITS_TRUST_ANCHORS sh "$init" \
+  sh -c "[ -e '$tmp/child-done' ] || echo first; env" </dev/null >"$tmp/times.out" 2>"$tmp/times.err"
+status=$?
+: >"$tmp/release-child"
+if [ "$status" = 0 ] && grep -qx first "$tmp/times.out"; then pass "a hook's background child does not delay the start"
+else fail "a hook's background child delayed the start: exit $status"; fi
+expect_times "a hook with a background child is timed" "begin=N stores=N 10-background.sh=N" "$(cat "$tmp/times.out")"
+# Give the child time to end; it also ends when the directory goes.
+i=0
+while ! [ -e "$tmp/child-done" ] && [ "$i" -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
 
 echo "test-trust ($mode): $failures failed, $skips skipped"
 [ "$failures" = 0 ]

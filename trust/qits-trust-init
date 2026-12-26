@@ -33,6 +33,76 @@
 # `qits-trust-init: hook <file> failed`, to stderr and moves on to the next hook. No
 # /etc/qits/init.d (or no match for QITS_INIT_HOOK_DIR) is unchanged behaviour: this file still just
 # execs the command. QITS_INIT_HOOK_DIR overrides /etc/qits/init.d, for trust/test-trust.sh only.
+#
+# THE TIMES (qits-5438): the command gets QITS_INIT_TIMES, space-separated key=value in whole
+# milliseconds, for it to log: where a slow start lost its time.
+#
+#   begin=20287871160 anchors=20 keytool=190 stores=10 40-workload-certificate.sh=20 50-egress.sh=310
+#
+#   begin         /proc/uptime at this script's first statement (absolute; the others are durations)
+#   anchors       splitting and checking QITS_TRUST_ANCHORS
+#   keytool       all keytool imports together
+#   stores        the rest of applying the trust, or the reset to the public copies
+#   <hook file>   one per hook, in the order they ran, failed ones too; only what ran in the foreground.
+#                 A character outside A-Z a-z 0-9 . _ - in the name becomes _
+#
+# A step that did not run is left out, and so is a time that could not be read: the times never stop
+# or fail a start, and print nothing. An inherited QITS_INIT_TIMES is replaced (unset when there is
+# no time at all). The clock is the `read` builtin on /proc/uptime, 10 ms fine, so a measurement
+# starts no process. QITS_UPTIME_FILE overrides /proc/uptime, for trust/test-trust.sh only.
+
+# qits_init_clock: the uptime in milliseconds in $qits_init_now, or '' when it cannot be read. Only
+# <digits>.<two digits> counts, and leading zeros go: in $(( )) anything else would be an error that
+# ends the shell, or octal.
+qits_init_clock() {
+  qits_init_now=''
+  { IFS=' ' read -r qits_init_now qits_init_rest < "${QITS_UPTIME_FILE:-/proc/uptime}"; } 2>/dev/null
+  case $qits_init_now in
+    *[!0-9.]* | *.*.* | ????????????????*) qits_init_now='' ;;
+    ?*.[0-9][0-9]) qits_init_now="${qits_init_now%.*}${qits_init_now#*.}0" ;;
+    *) qits_init_now='' ;;
+  esac
+  while :; do
+    case $qits_init_now in
+      0?*) qits_init_now=${qits_init_now#0} ;;
+      *) break ;;
+    esac
+  done
+}
+
+# qits_init_lap: reads the clock; $qits_init_ms is the time since the reading before it, or ''.
+qits_init_lap() {
+  qits_init_from=$qits_init_now
+  qits_init_clock
+  qits_init_ms=''
+  if [ -n "$qits_init_from" ] && [ -n "$qits_init_now" ] && [ "$qits_init_now" -ge "$qits_init_from" ]; then
+    qits_init_ms=$((qits_init_now - qits_init_from))
+  fi
+}
+
+# qits_init_step <anchors|keytool|stores|''>: ends the running step of applying the trust, adding its
+# time to that step's sum, and starts this one.
+qits_init_step() {
+  qits_init_lap
+  if [ -n "$qits_init_ms" ]; then
+    case $qits_init_running in
+      anchors) qits_init_anchors=$((${qits_init_anchors:-0} + qits_init_ms)) ;;
+      keytool) qits_init_keytool=$((${qits_init_keytool:-0} + qits_init_ms)) ;;
+      stores) qits_init_stores=$((${qits_init_stores:-0} + qits_init_ms)) ;;
+    esac
+  fi
+  qits_init_running=$1
+}
+
+# Unset, not just emptied: an inherited variable of the same name would stay exported.
+qits_init_forget() {
+  unset QITS_INIT_TIMES qits_init_now qits_init_rest qits_init_from qits_init_ms qits_init_running \
+    qits_init_anchors qits_init_keytool qits_init_stores qits_init_times qits_init_hook qits_init_status
+}
+
+qits_init_forget
+qits_init_clock
+qits_init_times=${qits_init_now:+ begin=$qits_init_now}
 
 dir=${QITS_TRUST_DIR:-/etc/ssl/qits}
 work=''
@@ -48,10 +118,12 @@ cleanup() {
   rm -f "$dir/ca-bundle.pem.tmp.$$" "$dir/java-cacerts.tmp.$$" "$dir/anchors.pem.tmp.$$" 2>/dev/null
 }
 
-# install <source> <name>: copy (or move, with -m) <source> to $dir/<name> through a temporary name.
+# install <source> <name>: copy <source> to $dir/<name> through a temporary name.
+# With cat, never cp (qits-5438): the sources were written a moment before, and on ZFS cp waits until
+# such a file is synced to the disk. On a busy node that took up to 34 s, for each of the three files.
 install_file() {
   tmp="$dir/$2.tmp.$$"
-  cp "$1" "$tmp" 2>/dev/null || return 1
+  { cat "$1" > "$tmp"; } 2>/dev/null || return 1
   chmod 0666 "$tmp" 2>/dev/null
   mv -f "$tmp" "$dir/$2" 2>/dev/null
 }
@@ -89,6 +161,7 @@ apply() {
   [ -w "$dir" ] || fail "$dir is not writable by uid $(id -u)" || return 1
   work=$(mktemp -d "$dir/.init.XXXXXX" 2>/dev/null) || fail "cannot create a work directory in $dir" || return 1
 
+  qits_init_step anchors
   # One file per CERTIFICATE block; indentation and CRs (a YAML or Windows-edited value) are dropped.
   count=$(printf '%s\n' "$QITS_TRUST_ANCHORS" | tr -d '\r' | awk -v out="$work/anchor-" '
     { sub(/^[ \t]+/, ""); sub(/[ \t]+$/, "") }
@@ -114,6 +187,7 @@ apply() {
     fi
     i=$((i + 1))
   done
+  qits_init_step stores
 
   { cat "$dir/public-bundle.pem" && echo && cat "$work/anchors.pem"; } > "$work/ca-bundle.pem" \
     || fail "cannot assemble ca-bundle.pem" || return 1
@@ -122,7 +196,7 @@ apply() {
   # to read it either: it stays public): built from the public copy in the work directory and
   # renamed into place only once every anchor is in.
   if [ -e "$dir/java-cacerts" ] && [ -f "$dir/public-cacerts" ] && keytool=$(find_keytool); then
-    cp "$dir/public-cacerts" "$work/java-cacerts" || fail "cannot copy public-cacerts" || return 1
+    cat "$dir/public-cacerts" > "$work/java-cacerts" || fail "cannot copy public-cacerts" || return 1
     imported=' '
     i=1
     while [ "$i" -le "$count" ]; do
@@ -130,10 +204,12 @@ apply() {
       case "$imported" in
         *" $alias "*) ;; # the same certificate twice
         *)
+          qits_init_step keytool
           output=$("$keytool" -importcert -noprompt -storepass changeit \
               -keystore "$work/java-cacerts" -alias "$alias" -file "$work/anchor-$i.pem" 2>&1) \
             || fail "keytool could not import certificate $i of $count ($(printf '%s' "$output" | tr '\n' ' ' | cut -c1-160))" \
             || return 1
+          qits_init_step stores
           imported="$imported$alias "
           ;;
       esac
@@ -150,21 +226,30 @@ apply() {
 }
 
 # All of it in a SUBSHELL, so that nothing in it — not even a shell error that would end a
-# non-interactive sh — can keep this process from reaching the exec below.
-(
-  if [ -n "${QITS_TRUST_ANCHORS:-}" ]; then
-    if ! apply; then
-      echo "qits-trust-init: $reason; continuing with public trust" >&2
+# non-interactive sh — can keep this process from reaching the exec below. The subshell is a command
+# substitution, for its times: they are written to 3, the only way into it, and stderr stays the
+# container's. Such a shell error loses these times and nothing else.
+qits_init_times="$qits_init_times$(
+  {
+    if [ -n "${QITS_TRUST_ANCHORS:-}" ]; then
+      qits_init_step stores
+      if ! apply; then
+        qits_init_step stores
+        echo "qits-trust-init: $reason; continuing with public trust" >&2
+        reset_public 2>/dev/null
+      fi
+    elif [ -d "$dir" ]; then
+      # No anchors: the public copies, so a reused filesystem never keeps an earlier start's anchors.
+      # Nothing to report when it cannot (a read-only root, say): what is there is the public trust or
+      # what an earlier start wrote, and a start without anchors stays as quiet as before the hook.
+      qits_init_step stores
       reset_public 2>/dev/null
     fi
-  elif [ -d "$dir" ]; then
-    # No anchors: the public copies, so a reused filesystem never keeps an earlier start's anchors.
-    # Nothing to report when it cannot (a read-only root, say): what is there is the public trust or
-    # what an earlier start wrote, and a start without anchors stays as quiet as before the hook.
-    reset_public 2>/dev/null
-  fi
-  cleanup 2>/dev/null
-)
+    cleanup 2>/dev/null
+    qits_init_step ''
+    printf '%s' "${qits_init_anchors:+ anchors=$qits_init_anchors}${qits_init_keytool:+ keytool=$qits_init_keytool}${qits_init_stores:+ stores=$qits_init_stores}" >&3
+  } 3>&1 >/dev/null
+)"
 
 if [ "$#" -eq 0 ]; then exit 0; fi
 
@@ -177,13 +262,27 @@ if [ -d "$hookdir" ]; then
       echo "qits-trust-init: hook $hook failed" >&2
       continue
     fi
+    qits_init_hook=${hook##*/}
+    while :; do
+      case $qits_init_hook in
+        *[!A-Za-z0-9._-]*) qits_init_hook="${qits_init_hook%%[!A-Za-z0-9._-]*}_${qits_init_hook#*[!A-Za-z0-9._-]}" ;;
+        *) break ;;
+      esac
+    done
+    # Timed around the subshell, not through a command substitution: a background process the hook
+    # leaves behind would hold that open, and the start with it.
+    qits_init_clock
     (
       . "$hook"
       hookstatus=$?
       export -p >&3
       exit "$hookstatus"
     ) 3>"$hookenv"
-    if [ $? -eq 0 ]; then
+    qits_init_status=$?
+    # Before the exports below come in, so that they cannot touch the measurement.
+    qits_init_lap
+    qits_init_times="$qits_init_times${qits_init_ms:+ $qits_init_hook=$qits_init_ms}"
+    if [ "$qits_init_status" -eq 0 ]; then
       . "$hookenv"
     else
       echo "qits-trust-init: hook $hook failed" >&2
@@ -191,5 +290,11 @@ if [ -d "$hookdir" ]; then
     rm -f "$hookenv"
   done
 fi
+
+# Last, so that no hook's export of either name decides it.
+set -- "${qits_init_times# }" "$@"
+qits_init_forget
+if [ -n "$1" ]; then export QITS_INIT_TIMES="$1"; fi
+shift
 
 exec "$@"
