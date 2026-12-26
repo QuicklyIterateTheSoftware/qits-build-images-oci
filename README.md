@@ -162,6 +162,19 @@ fails, directly or through its own `set -e`, is reported on stderr as one line,
 goes on to the next hook and then the exec. With no `/etc/qits/init.d`, behaviour is exactly as if
 this mechanism did not exist.
 
+**The command gets the times of its own start in `QITS_INIT_TIMES`** (qits-5438), for it to log:
+space-separated `key=value` in whole milliseconds, read from `/proc/uptime` (10 ms fine).
+
+```
+begin=20287871160 anchors=20 keytool=190 stores=10 40-workload-certificate.sh=20 50-egress.sh=310
+```
+
+`begin` is the uptime at the script's first statement; the others are durations: checking
+`QITS_TRUST_ANCHORS`, all keytool imports, the rest of applying the trust (or the reset to public),
+and each hook in the order it ran, a failed one too. A hook's time covers its foreground only. A step
+that did not run, or a time that could not be read, is left out; the times never fail a start and
+print nothing. An inherited value is replaced.
+
 ### The workload certificate hook (`40-workload-certificate.sh`, qits-2762)
 
 `node-browser-base` (and so every image on it: qits/workspace-base, the agent, desk and workspace
