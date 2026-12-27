@@ -258,8 +258,9 @@ ENV ANDROID_HOME=/opt/android-sdk \
 ENV PATH="/opt/gradle/bin:$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$ANDROID_HOME/build-tools/${ANDROID_BUILD_TOOLS_VERSION}:$PATH"
 
 # Node 24 from NodeSource, exactly as node-browser-base installs it, with corepack enabled
-# (node-base). pnpm is prepared at the version the estate's packageManager fields pin
-# (pnpm@10.33.0), into a COREPACK_HOME any uid can read and extend: a step runs as uid 1001 with a
+# (node-base). pnpm is prepared at the versions the estate's packageManager fields pin (12.31.0, and
+# 10.33.0 until the last repository has moved, qits-5494), into a COREPACK_HOME any uid can read and
+# extend: a step runs as uid 1001 with a
 # HOME that may be fresh, and a per-HOME corepack cache would be re-downloaded on every run.
 ENV COREPACK_HOME=/opt/corepack \
     COREPACK_ENABLE_DOWNLOAD_PROMPT=0
@@ -267,6 +268,10 @@ RUN curl -fsSL https://deb.nodesource.com/setup_24.x | bash - \
     && apt-get install -y --no-install-recommends nodejs \
     && corepack enable \
     && corepack install --global pnpm@10.33.0 \
+    && corepack install --global pnpm@12.31.0 \
+    # Its first run downloads the program itself, so that happens here and not in every step.
+    && (cd /tmp && [ "$(pnpm --version | tail -n 1)" = 12.31.0 ]) \
+    && [ -x "$COREPACK_HOME/v1/pnpm/12.31.0/pnpm-native" ] \
     && chmod -R a+rwX "$COREPACK_HOME" \
     && rm -rf /root/.npm /var/lib/apt/lists/*
 
