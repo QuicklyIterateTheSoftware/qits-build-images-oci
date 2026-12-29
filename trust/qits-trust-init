@@ -37,7 +37,7 @@
 # THE TIMES (qits-5438): the command gets QITS_INIT_TIMES, space-separated key=value in whole
 # milliseconds, for it to log: where a slow start lost its time.
 #
-#   begin=20287871160 anchors=20 keytool=190 stores=10 40-workload-certificate.sh=20 50-egress.sh=310
+#   begin=20287871160 anchors=20 keytool=190 stores=10 50-egress.sh=310
 #
 #   begin         /proc/uptime at this script's first statement (absolute; the others are durations)
 #   anchors       splitting and checking QITS_TRUST_ANCHORS
