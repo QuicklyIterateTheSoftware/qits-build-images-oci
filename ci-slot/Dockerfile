@@ -436,8 +436,10 @@ RUN apt-get update \
         libc6-dev \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=go /usr/local/go /usr/local/go
-COPY --from=gotools /out/bin/ /usr/local/bin/
-COPY --from=gotools /out/lib/libpact_ffi.so /usr/local/lib/libpact_ffi.so
+# --chown: some of them come out of archives that name the owner 1001, which is `build` here, and COPY
+# keeps the owner. Nobody but root may change a tool that others run (qits-5760).
+COPY --from=gotools --chown=0:0 /out/bin/ /usr/local/bin/
+COPY --from=gotools --chown=0:0 /out/lib/libpact_ffi.so /usr/local/lib/libpact_ffi.so
 RUN ldconfig
 ENV GOTOOLCHAIN=local \
     GOPATH=/caches/go \
