@@ -314,6 +314,14 @@ for forbidden in docker docker-buildx; do
   fi
 done
 
+# Nobody but root may change a tool that others run (qits-5760).
+for file in /usr/local/bin/* /usr/local/lib/libpact_ffi.so; do
+  if [ -f "$file" ] && [ ! -L "$file" ] && [ -w "$file" ]; then
+    echo "check-tools: $(id -un) can write $file" >&2
+    status=1
+  fi
+done
+
 if [ "$status" = 0 ]; then
   echo "check-tools: all $(printf '%s\n' $step_commands $contract_commands | grep -c .) commands present, no docker"
 fi

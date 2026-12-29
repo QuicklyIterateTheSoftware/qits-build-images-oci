@@ -34,13 +34,19 @@ FROM ${QITS_RELEASE_IMAGE} AS qits-release
 
 FROM ${CI_SLOT_IMAGE} AS release-tools
 
-# Root only for these two lines. /workspace is where qits-release mounts a request's fresh work
+# Root only for these three lines. /workspace is where qits-release mounts a request's fresh work
 # volume, and docker gives a fresh volume the ownership of the image's directory. ci-slot makes it
 # too; it is made here again so that QA, which builds on the newest RELEASED ci-slot, checks an image
 # that has it even before a ci-slot with it is released.
+#
+# /builder is where the shared image builder of a node, a container of this image, makes its socket
+# for others (qits-5760, qits-5342): a volume too, so it has to be build's in the image.
+#
+# --chown: COPY keeps the owner that a file has in the stage it is from, and the service's image has
+# it as 1001, which is `build` here. Nobody but root may change the binary that steps run.
 USER root
-RUN install -d -o build -g build -m 0755 /workspace
-COPY --from=qits-release --chmod=0755 /work/qits-release-service /usr/local/bin/qits-release-service
+RUN install -d -o build -g build -m 0755 /workspace /builder
+COPY --from=qits-release --chown=0:0 --chmod=0755 /work/qits-release-service /usr/local/bin/qits-release-service
 USER 1001:1001
 
 # THE CHECK, a target of its own, like ci-slot's: the release builds it before it pushes. It runs as
@@ -55,7 +61,7 @@ USER 1001:1001
 # - the binary runs and knows its commands: a command given an argument refuses with exit 2 and one
 #   line on stderr, which touches nothing. Exit 2 with that line is the pass; any other result
 #   (a missing binary, a loader error, a binary that does not know the command) fails.
-# - /workspace is the build user's and writable.
+# - /workspace and /builder are the build user's and writable; the binary is not.
 FROM release-tools AS check
 RUN set -eu; \
     for command in bash git skopeo qits-release-service; do \
@@ -69,9 +75,12 @@ RUN set -eu; \
             *) echo "release-tools: qits-release-service $command answered $status: $out" >&2; exit 1 ;; \
         esac; \
     done; \
-    [ "$(stat -c %U /workspace)" = build ] || { echo "release-tools: /workspace is not build's" >&2; exit 1; }; \
-    touch /workspace/.probe && rm /workspace/.probe; \
-    echo "release-tools: bash, git, skopeo, qits-release-service and a writable /workspace present"
+    for directory in /workspace /builder; do \
+        [ "$(stat -c %U "$directory")" = build ] || { echo "release-tools: $directory is not build's" >&2; exit 1; }; \
+        touch "$directory/.probe" && rm "$directory/.probe"; \
+    done; \
+    [ ! -w /usr/local/bin/qits-release-service ] || { echo "release-tools: build can write qits-release-service" >&2; exit 1; }; \
+    echo "release-tools: bash, git, skopeo, qits-release-service and writable /workspace and /builder present"
 
 # The image itself: a build that names no target gets the last stage.
 FROM release-tools
