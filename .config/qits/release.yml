@@ -74,3 +74,10 @@ artifacts:
       args:
         CI_SLOT_IMAGE: "${IMAGE:qits/build-images/ci-slot}"
       check: [check]
+  - type: docker
+    name: qits/build-images/backup-runner
+    sbom: sbom-backup-runner.json
+    build:
+      dockerfile: backup-runner/Dockerfile
+      check: [check]
+      latest: true
