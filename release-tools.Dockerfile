@@ -29,7 +29,8 @@ ARG QITS_RELEASE_IMAGE=registry.qits.${QITS_DOMAIN}/qits/qits-release:2027.101.1
 ARG CI_SLOT_IMAGE
 
 # The service image: UBI minimal with one static Go binary (CGO_ENABLED=0) at
-# /work/qits-release-service, so it runs on ci-slot's Debian as it is.
+# /work/service (shared go-service archetype) or /work/qits-release-service (legacy),
+# so it runs on ci-slot's Debian as it is.
 FROM ${QITS_RELEASE_IMAGE} AS qits-release
 
 FROM ${CI_SLOT_IMAGE} AS release-tools
@@ -42,11 +43,18 @@ FROM ${CI_SLOT_IMAGE} AS release-tools
 # /builder is where the shared image builder of a node, a container of this image, makes its socket
 # for others (qits-5760, qits-5342): a volume too, so it has to be build's in the image.
 #
-# --chown: COPY keeps the owner that a file has in the stage it is from, and the service's image has
-# it as 1001, which is `build` here. Nobody but root may change the binary that steps run.
+# Installed as 0:0 0755 so nobody but root may change the binary that steps run (in the service
+# image the binary is owned by 1001, which is `build` here). Accepts both /work/service (shared
+# go-service archetype) and /work/qits-release-service (legacy) so qits-release-service can migrate
+# cleanly without breaking this build.
 USER root
 RUN install -d -o build -g build -m 0755 /workspace /builder
-COPY --from=qits-release --chown=0:0 --chmod=0755 /work/qits-release-service /usr/local/bin/qits-release-service
+RUN --mount=type=bind,from=qits-release,source=/work,target=/tmp/qrel \
+    set -eu; \
+    if [ -f /tmp/qrel/service ] && [ -x /tmp/qrel/service ]; then src=/tmp/qrel/service; \
+    elif [ -f /tmp/qrel/qits-release-service ] && [ -x /tmp/qrel/qits-release-service ]; then src=/tmp/qrel/qits-release-service; \
+    else echo "qits-release binary not found in /work" >&2; exit 1; fi; \
+    install -o 0 -g 0 -m 0755 "$src" /usr/local/bin/qits-release-service
 USER 1001:1001
 
 # THE CHECK, a target of its own, like ci-slot's: the release builds it before it pushes. It runs as

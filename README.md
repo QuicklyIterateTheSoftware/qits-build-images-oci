@@ -72,8 +72,9 @@ qits-release names it in its setting `QITS_RELEASE_TOOLS_IMAGE`, by the CalVer o
 repository: `QITS_RELEASE_TOOLS_IMAGE=qits/build-images/release-tools:<calver>`.
 
 - **The binary** comes from the released service image: `ARG QITS_RELEASE_IMAGE` in
-  `release-tools.Dockerfile` names `qits/qits-release:<calver>`, and the build copies
-  `/work/qits-release-service` out of it. qits-maintenance reads that ARG default as a pin of
+  `release-tools.Dockerfile` names `qits/qits-release:<calver>`, and the build installs
+  `/work/service` (or legacy `/work/qits-release-service`) out of it as
+  `/usr/local/bin/qits-release-service`. qits-maintenance reads that ARG default as a pin of
   `qits/qits-release` and bumps it when qits-release releases. Its scan reads Dockerfiles only at the
   root and directly in `docker/`, which is why this one Dockerfile is not in a directory of its own.
 - **The base** is ci-slot, named by `CI_SLOT_IMAGE`, which has no default. The release builds on the
